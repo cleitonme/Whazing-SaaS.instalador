@@ -88,8 +88,8 @@ update_wuzapi() {
 
   sudo su - deploy <<EOF
 cd /home/deploy
-docker compose -f $YAML_PATH pull wuzapi-server
-docker compose -f $YAML_PATH up -d --no-deps --force-recreate wuzapi-server
+docker compose -f /home/deploy/wuzapi.yaml pull wuzapi-server
+docker compose -f /home/deploy/wuzapi.yaml up -d --no-deps --force-recreate wuzapi-server
 docker network connect bridge wuzapi || true
 EOF
 
