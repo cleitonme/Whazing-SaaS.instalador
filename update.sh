@@ -37,6 +37,7 @@ log_error() {
 whazing_atualizar() {
   verifica_disco
   limpa_docker_imagem
+  update_wuzapi
   download_docker_imagem_estavel
   backend_docker_remove
   backend_docker_start
@@ -80,6 +81,20 @@ verifica_disco() {
   fi
 
   sleep 2
+}
+
+update_wuzapi() {
+  log_step "Atualizando Wuzapi..."
+
+  sudo su - deploy <<EOF
+cd /home/deploy
+docker compose -f /home/deploy/wuzapi.yaml pull wuzapi-server
+docker compose -f /home/deploy/wuzapi.yaml up -d --no-deps --force-recreate wuzapi-server
+docker network connect bridge wuzapi || true
+EOF
+
+log_step "Wuzapi Atualizado..."
+
 }
 
 download_docker_imagem_estavel() {
