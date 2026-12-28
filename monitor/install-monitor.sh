@@ -19,6 +19,13 @@
 
 set -e
 
+# Rodando como `curl ... | sudo bash`, a entrada padrão é o próprio script: sem
+# isto todo `read` devolveria vazio (ou comeria o resto do script) e o domínio
+# nunca seria perguntado. Sem terminal nenhum (CI), segue sem interação.
+if [[ ! -t 0 && -r /dev/tty ]]; then
+  exec < /dev/tty
+fi
+
 # =========================
 # CONFIG
 # =========================
@@ -290,6 +297,47 @@ ENV
   chmod 600 "$ENV_FILE"
 }
 
+# Troca uma única chave do .env já existente. Reescrever o arquivo inteiro numa
+# atualização trocaria MONITOR_ENCRYPTION_KEY e tornaria ilegíveis os tokens
+# das instalações já cadastradas.
+define_env() {
+  local chave="$1"
+  local valor="$2"
+
+  if grep -qE "^$chave=" "$ENV_FILE"; then
+    sed -i -E "s|^$chave=.*|$chave=$valor|" "$ENV_FILE"
+  else
+    printf '%s=%s\n' "$chave" "$valor" >> "$ENV_FILE"
+  fi
+}
+
+le_env_monitor() {
+  grep -E "^$1=" "$ENV_FILE" | tail -n 1 | cut -d= -f2- | tr -d " \"'"
+}
+
+# O painel já responde por um domínio? Vale tanto o Caddy em container quanto o
+# bloco no Caddy do host.
+dominio_configurado() {
+  if grep -q "^$MARCADOR_INICIO\$" "$CADDY_HOST_FILE" 2> /dev/null; then
+    return 0
+  fi
+  grep -q "whazing-monitor-caddy" "$COMPOSE_FILE" 2> /dev/null
+}
+
+# O Caddy em container precisa das portas 80 e 443 só para ele.
+verifica_portas_proxy() {
+  local p
+  for p in 80 443; do
+    if porta_em_uso "$p"; then
+      log_error "A porta $p já está em uso — o Caddy do monitor não conseguiria subir."
+      mostra_quem_usa_porta "$p"
+      printf "${YELLOW}Se já existe um proxy nesta máquina, aponte-o para o monitor em vez\n"
+      printf "de instalar outro, ou rode o instalador sem domínio.${NC}\n"
+      exit 1
+    fi
+  done
+}
+
 escreve_compose_sem_dominio() {
   cat > "$COMPOSE_FILE" <<YAML
 services:
@@ -413,6 +461,11 @@ CADDY
   systemctl reload caddy
   log_ok "Caddy do host recarregado com $dominio"
   printf "${WHITE}Cópia do Caddyfile anterior:${NC} %s\n" "$backup"
+
+  printf "\n${YELLOW}⚠ O site do monitor foi acrescentado a %s.\n" "$CADDY_HOST_FILE"
+  printf "Se o passo de Caddy do instalador do Whazing rodar de novo, ele reescreve\n"
+  printf "esse arquivo inteiro e apaga o bloco do monitor. Para recolocá-lo, rode\n"
+  printf "este instalador outra vez.${NC}\n"
 }
 
 # =========================
@@ -454,16 +507,7 @@ instalar() {
   printf "\n"
 
   if [[ "$MODO" == "caddy_docker" ]]; then
-    # O Caddy em container precisa das portas 80 e 443 só para ele.
-    for p in 80 443; do
-      if porta_em_uso "$p"; then
-        log_error "A porta $p já está em uso — o Caddy do monitor não conseguiria subir."
-        mostra_quem_usa_porta "$p"
-        printf "${YELLOW}Se já existe um proxy nesta máquina, aponte-o para o monitor em vez\n"
-        printf "de instalar outro, ou rode o instalador sem domínio.${NC}\n"
-        exit 1
-      fi
-    done
+    verifica_portas_proxy
   fi
 
   PORTA=3010
@@ -533,17 +577,53 @@ instalar() {
     printf "acesso à porta %s no firewall.${NC}\n\n" "$PORTA"
   fi
 
-  if [[ "$MODO" == "proxy_host" ]]; then
-    printf "${YELLOW}⚠ O site do monitor foi acrescentado a %s.\n" "$CADDY_HOST_FILE"
-    printf "Se o passo de Caddy do instalador do Whazing rodar de novo, ele reescreve\n"
-    printf "esse arquivo inteiro e apaga o bloco do monitor. Para recolocá-lo, rode\n"
-    printf "este instalador outra vez.${NC}\n\n"
-  fi
 }
 
 # =========================
 # ATUALIZAÇÃO
 # =========================
+
+# Numa instalação que ainda está só no IP, oferece configurar o domínio sem
+# recriar o .env — a chave de criptografia precisa continuar a mesma.
+configura_dominio_na_atualizacao() {
+  if dominio_configurado; then
+    log_ok "O painel já está publicado por domínio — nada a mudar aqui."
+    return 0
+  fi
+
+  printf "${WHITE}Este painel está publicado sem domínio, em http://IP:porta.${NC}\n"
+  if [[ "$CADDY_HOST" -eq 1 ]]; then
+    printf "${YELLOW}Informando um domínio agora, o site é acrescentado ao Caddy desta máquina.${NC}\n"
+  else
+    printf "${YELLOW}Informando um domínio agora, o instalador configura HTTPS (Caddy + Let's Encrypt).${NC}\n"
+  fi
+  printf "${YELLOW}O domínio precisa já apontar para o IP deste servidor.${NC}\n\n"
+  read -rp "Domínio do monitor (vazio = manter sem domínio): " DOMINIO
+  DOMINIO=$(echo "$DOMINIO" | tr -d ' ')
+  printf "\n"
+
+  [[ -n "$DOMINIO" ]] || return 0
+
+  if [[ "$CADDY_HOST" -eq 1 ]]; then
+    MODO="proxy_host"
+    # A porta atual já é do monitor: sondá-la daria "em uso" e trocaria à toa.
+    PORTA=$(le_env_monitor MONITOR_PORT)
+    PORTA=${PORTA:-3010}
+    escreve_compose_proxy_host
+    define_env MONITOR_PORT "$PORTA"
+  else
+    MODO="caddy_docker"
+    verifica_portas_proxy
+    escreve_compose_com_dominio "$DOMINIO"
+  fi
+
+  # Em HTTP puro o cookie Secure nunca volta ao servidor e o login entra em
+  # laço; por isso ele só é ligado junto com o HTTPS.
+  define_env MONITOR_COOKIE_SECURE true
+  URL="https://$DOMINIO"
+
+  log_ok "Configuração de domínio preparada para $DOMINIO"
+}
 
 atualizar() {
   print_banner
@@ -556,11 +636,25 @@ atualizar() {
   printf "\n"
 
   cd "$INSTALL_DIR"
+
+  MODO=""
+  URL=""
+  configura_dominio_na_atualizacao
+
   docker compose -f "$COMPOSE_FILE" pull
   docker compose -f "$COMPOSE_FILE" up -d
 
+  if [[ "$MODO" == "proxy_host" ]]; then
+    configura_caddy_host "$DOMINIO" "$PORTA"
+  fi
+
   printf "\n"
   log_ok "Atualização concluída"
+
+  if [[ -n "$URL" ]]; then
+    printf "\n${WHITE}🌐 Painel:${NC} ${BOLD}%s${NC}\n" "$URL"
+    printf "${YELLOW}O certificado leva alguns segundos para ser emitido no primeiro acesso.${NC}\n"
+  fi
   printf "\n${WHITE}Ver os logs:${NC} docker compose -f %s logs -f\n\n" "$COMPOSE_FILE"
 
   # Colunas novas entram sozinhas (ADD COLUMN). Mudança de tipo e coluna
