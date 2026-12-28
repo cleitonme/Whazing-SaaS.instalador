@@ -11,7 +11,7 @@
 #   sudo bash install-monitor.sh
 #
 # Ou direto da internet:
-#   curl -fsSL https://raw.githubusercontent.com/cleitonme/Whazing-SaaS.instalador/main/monitor/install-monitor.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/cleitonme/Whazing-SaaS.instalador/refs/heads/main/monitor/install-monitor.sh | sudo bash
 #
 # Rodando de novo numa máquina já instalada, o script ATUALIZA em vez de
 # reinstalar: baixa a imagem nova e recria o container, preservando o banco e
